@@ -108,9 +108,13 @@ function split(
   for (const match of value.matchAll(regex)) {
     const expression = parse(match);
 
+    // not an expression or not wanted, keep it in the static text
     if (!expression || skipExpression?.(expression)) continue;
 
+    // Always push the in-between or leading text (even if empty)
     texts.push(value.slice(lastIndex, match.index));
+
+    // Push the expression, for example MemberExpression or Identifier
     expressions.push(expression);
 
     lastIndex = match.index + match[0].length;
@@ -118,6 +122,7 @@ function split(
 
   if (!expressions.length) return;
 
+  // Always push final text (even if "")
   texts.push(value.slice(lastIndex));
 
   return { texts, expressions };
@@ -127,6 +132,7 @@ function split(
  * Returns the expression itself if there is nothing else, otherwise a TemplateLiteral
  */
 function composeExpressionOrTemplateLiteral({ texts, expressions }: Parts): Expression {
+  // If the entire value is just a single expression like "{props.x}"
   if (expressions.length === 1 && texts.every((text) => text === "")) return expressions[0];
 
   return {
@@ -156,7 +162,9 @@ export function composeCodeFence(
   return {
     type: "ArrayExpression",
     elements: parts.texts.flatMap((text, i) => [
+      // 1. Push preceding static text as a Literal (if not empty); the last one is the remaining static text
       ...(text ? [{ type: "Literal" as const, value: text }] : []),
+      // 2. Push the dynamic expression (MemberExpression or Identifier), there is none after the last text
       ...parts.expressions.slice(i, i + 1),
     ]),
   };

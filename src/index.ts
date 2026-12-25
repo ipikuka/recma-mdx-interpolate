@@ -12,14 +12,15 @@ import {
   filterNameAllowOrExclude,
 } from "./utils.js";
 
-type TargetTag = "a" | "img" | "video" | "audio" | "source" | "code";
+type TargetTag = "a" | "img" | "video" | "audio" | "source" | "figcaption" | "code";
 
 const MapOfTargetTagAttributes: Record<TargetTag, string | string[] | true> = {
   a: ["children", "href", "title"],
   img: ["alt", "src", "title"],
-  video: ["src", "title"],
+  video: ["poster", "src", "title"],
   audio: ["src", "title"],
   source: ["src"],
+  figcaption: ["children"],
   code: ["children"],
 };
 
@@ -49,7 +50,7 @@ export type InterpolateOptions = {
    * will look for the opening syntax (e.g., "{{" or "[[" or "<<:") and,
    * will use implicitly the closing syntax (e.g., "}}" or "]]" or ":>>") to identify the interpolation expressions in code fences.
    * This is useful when you want to avoid conflict with language specific syntaxes in code fences.
-   * Note: this option only affects code fences, for other tags (a, img, video, audio, source), the syntax is always { and }.
+   * Note: this option only affects code fences, for other tags (a, img, video, audio, source, figcaption), the syntax is always { and }.
    */
   interpolationSyntaxForCodeFence?: string;
 
@@ -99,7 +100,7 @@ const plugin: Plugin<[InterpolateOptions?], Program> = (options) => {
     settings.strict,
   );
 
-  const isURL = (name: string) => name === "href" || name === "src";
+  const isURL = (name: string) => name === "href" || name === "src" || name === "poster";
 
   return (tree: Program) => {
     // handle JSX automatic runtime
@@ -259,8 +260,8 @@ const plugin: Plugin<[InterpolateOptions?], Program> = (options) => {
         });
 
         if (filterNameAllowOrExclude("children", allowedTag, excludedTag)) {
-          // visit the children of anchors
-          if (currentTag === "a") {
+          // visit the children of anchors and figure captions
+          if (currentTag === "a" || currentTag === "figcaption") {
             visit(node, (node_) => {
               if (
                 node_.type === "JSXExpressionContainer" &&

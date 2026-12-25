@@ -225,7 +225,9 @@ Here are some explanations I should emphasise:
 
 + The curly braces in the **alt** of an **image** are removed during remark-mdx parsing in MDX (not in markdown format). So you need to use [`remark-mdx-tolerant` with the option `keepBracesInImageAlt`](#interpolation-in-alt-part-of-markdown-image-in-mdx) if the format is "mdx".
 
-+ If you are using a plugin (like **[`rehype-image-toolkit`](https://github.com/ipikuka/rehype-image-toolkit)**) to convert image syntax to video/audio, then **`recma-mdx-interpolate`** also supports **src**/**title** of a `<video>`/`<audio>` elements; and **src** of a `<source>` element.
++ If you are using a plugin (like **[`rehype-image-toolkit`](https://github.com/ipikuka/rehype-image-toolkit)**) to convert image syntax to video/audio, then **`recma-mdx-interpolate`** also supports **src**/**title** of a `<video>`/`<audio>` elements; **poster** of a `<video>` element; and **src** of a `<source>` element.
+
++ If the plugin puts the **alt** of an **image** into a `<figcaption>` as well, like `![^{props.caption}](image.png)` with **`rehype-image-toolkit`**, then **`recma-mdx-interpolate`** also supports the **text** of the `<figcaption>`.
 
 ### markdown code fences
 
@@ -278,14 +280,17 @@ ${loader} {{ loader-version }}
 |------------------|------------------------------------------------|-----------------------------------------------|
 | **`<a> (link)`** | **`href`**, **`title`**                        |**`text (children)`**, **`href`**, **`title`** |
 | **`<img>`**      | **`alt`**<sup>*</sup>, **`src`**, **`title`**  |**`alt`**, **`src`**, **`title`**              |
-| **`<video>`**    | **`src`**, **`title`**                         |**`src`**, **`title`**                         |
+| **`<video>`**    | **`poster`**, **`src`**, **`title`**           |**`poster`**, **`src`**, **`title`**           |
 | **`<audio>`**    | **`src`**, **`title`**                         |**`src`**, **`title`**                         |
 | **`<source>`**   | **`src`**                                      |**`src`**                                      |
+| **`<figcaption>`** | **`text (children)`**<sup>***</sup>          |**`text (children)`**                          |
 | **`<code>`**     | **`content (children)`**<sup>**</sup>          |**`content (children)`**<sup>**</sup>          |
 
 *Note `*`: works with the option `keepBracesInImageAlt` of `remark-mdx-tolerant`, or with [a workaround](#without-remark-mdx-tolerant).*
 
 *Note `**`: works with a special syntax apart from single curly braces*
+
+*Note `***`: works if the caption is produced by a plugin; MDX already handles `<figcaption>{props.caption}</figcaption>` that you write.*
 
 ### `recma-mdx-interpolate` supports html in markdown
 
@@ -314,7 +319,7 @@ All options are optional and have default values.
 ```typescript
 export type InterpolateOptions = {
   disable?: boolean;
-  exclude?: Partial<Record<"a" | "img" | "video" | "audio" | "source" | "code", string | string[] | true>>
+  exclude?: Partial<Record<"a" | "img" | "video" | "audio" | "source" | "figcaption" | "code", string | string[] | true>>
   interpolationSyntaxForCodeFence?: string;
   strict?: boolean;
   skipExpression?: (expression: Expression) => boolean; // "Expression" is from "estree"
