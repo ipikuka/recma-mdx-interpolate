@@ -6,8 +6,7 @@ import { CONTINUE, visit } from "estree-util-visit";
 import {
   isStringLiteral,
   isArrayExpression,
-  composeArrayExpressionForCodeFence,
-  composeTemplateLiteralForCodeFence,
+  composeCodeFence,
   composeInterpolation,
   getInterpolationRegexForCodeFence,
   filterNameAllowOrExclude,
@@ -59,6 +58,15 @@ export type InterpolateOptions = {
    * whitespace inside `{{` and `}}` (e.g. `{{name}}` instead of `{{ name }}`).
    */
   strict?: boolean;
+
+  /**
+   * Decide which expressions are not interpolated; if it returns `true`, the expression is kept as text.
+   * It is called for each expression in all tags, including code fences, before it becomes code.
+   *
+   * For example, with the function `isDangerousExpression` of `remark-mdx-remove-expressions`,
+   * the text `{process.env.KEY}` in the title of a link stays as it is.
+   */
+  skipExpression?: (expression: Expression) => boolean;
 };
 
 const DEFAULT_SETTINGS: InterpolateOptions = {
@@ -77,26 +85,21 @@ const targetTags = Object.keys(MapOfTargetTagAttributes);
  *
  */
 const plugin: Plugin<[InterpolateOptions?], Program> = (options) => {
-  const settings = Object.assign({}, DEFAULT_SETTINGS, options) as Required<InterpolateOptions>;
+  const settings = Object.assign({}, DEFAULT_SETTINGS, options) as Required<
+    Omit<InterpolateOptions, "skipExpression">
+  > &
+    Pick<InterpolateOptions, "skipExpression">;
 
   if (settings.disable) return;
+
+  const { skipExpression } = settings;
 
   const regexForCodeFence = getInterpolationRegexForCodeFence(
     settings.interpolationSyntaxForCodeFence,
     settings.strict,
   );
 
-  // disturb to {!%&expression&%!} to distinguish code fence language syntax
-  // "replace" always starts from the beginning, so it is safe to share the global regex
-  const markCodeFence = (value: string) => value.replace(regexForCodeFence, "{!%&$1&%!}");
-
   const isURL = (name: string) => name === "href" || name === "src";
-
-  // return undefined if there is nothing to interpolate
-  const interpolateCode = (value: string): Expression | undefined => {
-    const marked = markCodeFence(value);
-    return marked === value ? undefined : composeArrayExpressionForCodeFence(marked);
-  };
 
   return (tree: Program) => {
     // handle JSX automatic runtime
@@ -173,8 +176,8 @@ const plugin: Plugin<[InterpolateOptions?], Program> = (options) => {
 
             const newNode =
               currentTag === "code"
-                ? interpolateCode(node.value)
-                : composeInterpolation(node.value, isURL(name));
+                ? composeCodeFence(node.value, regexForCodeFence, false, skipExpression)
+                : composeInterpolation(node.value, isURL(name), skipExpression);
 
             if (newNode) Object.assign(node, newNode);
           };
@@ -246,6 +249,7 @@ const plugin: Plugin<[InterpolateOptions?], Program> = (options) => {
             const expression = composeInterpolation(
               jsxAttribute.value.value,
               isURL(String(jsxAttribute.name.name)),
+              skipExpression,
             );
 
             if (expression) {
@@ -263,7 +267,11 @@ const plugin: Plugin<[InterpolateOptions?], Program> = (options) => {
                 node_.expression.type === "Literal" &&
                 typeof node_.expression.value === "string"
               ) {
-                const expression = composeInterpolation(node_.expression.value, false);
+                const expression = composeInterpolation(
+                  node_.expression.value,
+                  false,
+                  skipExpression,
+                );
 
                 if (expression) node_.expression = expression;
               }
@@ -278,13 +286,14 @@ const plugin: Plugin<[InterpolateOptions?], Program> = (options) => {
                 node_.expression.type === "Literal" &&
                 typeof node_.expression.value === "string"
               ) {
-                const expressionValue = node_.expression.value;
+                const expression = composeCodeFence(
+                  node_.expression.value,
+                  regexForCodeFence,
+                  true,
+                  skipExpression,
+                );
 
-                const marked = markCodeFence(expressionValue);
-
-                if (marked !== expressionValue) {
-                  node_.expression = composeTemplateLiteralForCodeFence(marked);
-                }
+                if (expression) node_.expression = expression;
               }
             });
           }

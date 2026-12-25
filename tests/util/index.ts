@@ -14,6 +14,7 @@ export const compile = async (
     disable = false,
     interpolationSyntaxForCodeFence = "{{",
     strict = false,
+    skipExpression,
     highlight = false,
     format = "mdx",
     ...rest
@@ -28,7 +29,10 @@ export const compile = async (
           ? [rehypeRaw, ...(highlight ? [rehypeHighlight] : [])]
           : [...(highlight ? [rehypeHighlight] : [])],
       recmaPlugins: [
-        [recmaMdxInterpolate, { exclude, disable, interpolationSyntaxForCodeFence, strict }],
+        [
+          recmaMdxInterpolate,
+          { exclude, disable, interpolationSyntaxForCodeFence, strict, skipExpression },
+        ],
         logTree({
           excludeKeys: ["position", "range", "loc", "start", "end"],
           enabled: false,

@@ -317,6 +317,7 @@ export type InterpolateOptions = {
   exclude?: Partial<Record<"a" | "img" | "video" | "audio" | "source" | "code", string | string[] | true>>
   interpolationSyntaxForCodeFence?: string;
   strict?: boolean;
+  skipExpression?: (expression: Expression) => boolean; // "Expression" is from "estree"
 };
 ```
 
@@ -414,6 +415,30 @@ Now, the plugin is going to behave:
 + {{ props.version}}
 + {{props.version }}
 ```
+
+### skipExpression
+
+It is a **function** option to decide which expressions are not interpolated. It gets the parsed expression, an [estree](https://github.com/estree/estree) node, just before it becomes code. If it returns `true`, the expression is kept as text.
+
+It is `undefined` by default, meaningly all expressions are interpolated.
+
+It is called for each expression in all tags, including code fences.
+
+It is useful if you don't trust the content. A plugin like **[`remark-mdx-remove-expressions`](https://github.com/ipikuka/remark-mdx-remove-expressions)** removes the dangerous MDX expressions, but it does not see the ones in the parts of a link or an image, since they are texts for MDX. Give its function `isDangerousExpression` (version 1.2.0+) to this option:
+
+```javascript
+import remarkMdxRemoveExpressions, {
+  isDangerousExpression,
+} from "remark-mdx-remove-expressions";
+import recmaMdxInterpolate from "recma-mdx-interpolate";
+
+await compile(source, {
+  remarkPlugins: [[remarkMdxRemoveExpressions, { onlyDangerousExpressions: true }]],
+  recmaPlugins: [[recmaMdxInterpolate, { skipExpression: isDangerousExpression }]],
+});
+```
+
+Now, the title in `[text](/x "{process.env.KEY}")` stays as `{process.env.KEY}`.
 
 ## Syntax tree
 

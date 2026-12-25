@@ -1,7 +1,5 @@
 import type {
   Literal,
-  Identifier,
-  MemberExpression,
   TemplateElement,
   TemplateLiteral,
   Expression,
@@ -17,10 +15,6 @@ const regex_braced = /\{\{([^{}]+)\}\}|\{([^{}]+)\}/g;
 // the same for the URLs, in which the curly braces are encoded as %7B and %7D (they may be literal as well in raw html)
 const regex_braced_url =
   /(?:%7B|\{){2}((?:(?!%7B|%7D)[^{}])+)(?:%7D|\}){2}|(?:%7B|\{)((?:(?!%7B|%7D)[^{}])+)(?:%7D|\})/gi;
-
-const regexc_codefence = /\{!%&([^{}]+)&%!}/g; // with capture group, matches {!%&expression&%!}
-
-const regex_codefence_if_entire = /^\{!%&[^{}]+&%!}$/; // matches if the entire string is exactly one expression like {!%&expression&%!}
 
 // a utility for type predicate (estree node type guards)
 function isNodeType<T extends { type: string }>(node: unknown, type: T["type"]): node is T {
@@ -87,137 +81,84 @@ function parseExpression(input: string): Expression | undefined {
   return expression;
 }
 
-/**
- * Composes a MemberExpression or Identifier from a dot-notated string.
- */
-function composeMemberExpressionOrIdentifier(value: string): MemberExpression | Identifier {
-  const parts = value.split(".");
-
-  // Base case: single identifier (e.g., "a")
-  if (parts.length === 1) {
-    return {
-      type: "Identifier",
-      name: parts[0],
-    };
-  }
-
-  // Recursive case: "a.b.c" → Member(Member(a, b), c)
-
-  const lastPart = parts[parts.length - 1];
-  const remainingPath = parts.slice(0, -1).join(".");
-
-  const isComputed = lastPart.includes("-");
-
-  return {
-    type: "MemberExpression",
-    object: composeMemberExpressionOrIdentifier(remainingPath),
-    property: isComputed
-      ? { type: "Literal", value: lastPart }
-      : { type: "Identifier", name: lastPart },
-    computed: isComputed,
-    optional: false,
-  };
-}
+export type SkipExpression = (expression: Expression) => boolean;
 
 /**
- * Parses a string with {!%&brackets&%!} and returns an ArrayExpression AST node.
+ * The static texts of a value, and the expressions between them;
+ * there is always one more text than the expressions, a text may be empty.
  */
-export function composeArrayExpressionForCodeFence(value: string): ArrayExpression {
-  const elements: Expression[] = [];
-
-  let lastIndex = 0;
-  let match: RegExpExecArray | null;
-
-  // If the entire value is just a single expression like "{!%&props.x&%!}"
-  if (regex_codefence_if_entire.test(value)) {
-    return {
-      type: "ArrayExpression",
-      elements: [composeMemberExpressionOrIdentifier(value.slice(4, -4))],
-    };
-  }
-
-  while ((match = regexc_codefence.exec(value)) !== null) {
-    const [whole, expr] = match;
-    const index = match.index;
-
-    // 1. Push preceding static text as a Literal (if not empty)
-    const precedingText = value.slice(lastIndex, index);
-    if (precedingText) {
-      elements.push({ type: "Literal", value: precedingText });
-    }
-
-    // 2. Push the dynamic expression (MemberExpression or Identifier)
-    elements.push(composeMemberExpressionOrIdentifier(expr.trim()));
-
-    lastIndex = index + whole.length;
-  }
-
-  // 3. Push any remaining static text as a Literal
-  const remainingText = value.slice(lastIndex);
-  if (remainingText) {
-    elements.push({ type: "Literal", value: remainingText });
-  }
-
-  return {
-    type: "ArrayExpression",
-    elements,
-  };
-}
+type Parts = { texts: string[]; expressions: Expression[] };
 
 /**
- * Parses a string with {!%&brackets&%!} and returns if,
- * MemberExpression or Identifier if the entire value is just a single expression
- * TemplateLiteral if it contains static text mixed with expressions.
+ * Splits a value into parts; "parse" returns undefined for a match to keep it in the static text.
+ * Returns undefined if there is nothing to interpolate.
  */
-export function composeTemplateLiteralForCodeFence(
+function split(
   value: string,
-): TemplateLiteral | MemberExpression | Identifier {
-  const quasis: TemplateElement[] = [];
+  regex: RegExp,
+  parse: (match: RegExpExecArray) => Expression | undefined,
+  skipExpression: SkipExpression | undefined,
+): Parts | undefined {
+  const texts: string[] = [];
   const expressions: Expression[] = [];
 
-  const regex = regexc_codefence; // Matches {!%&expression&%!}
   let lastIndex = 0;
-  let match: RegExpExecArray | null;
 
-  // If the entire value is just a single expression like "{props.x}"
-  if (regex_codefence_if_entire.test(value)) {
-    return composeMemberExpressionOrIdentifier(value.slice(4, -4));
+  // "matchAll" works on a copy of the regex, so it is safe to share a global one
+  for (const match of value.matchAll(regex)) {
+    const expression = parse(match);
+
+    if (!expression || skipExpression?.(expression)) continue;
+
+    texts.push(value.slice(lastIndex, match.index));
+    expressions.push(expression);
+
+    lastIndex = match.index + match[0].length;
   }
 
-  while ((match = regex.exec(value)) !== null) {
-    const [whole, expr] = match;
-    const index = match.index;
+  if (!expressions.length) return;
 
-    // Always push the in-between or leading text (even if empty)
-    const raw = value.slice(lastIndex, index);
-    quasis.push(makeTemplateElement(raw));
+  texts.push(value.slice(lastIndex));
 
-    // Push the expression as MemberExpression or Identifier
-    expressions.push(composeMemberExpressionOrIdentifier(expr.trim()));
+  return { texts, expressions };
+}
 
-    lastIndex = index + whole.length;
-  }
-
-  // Always push final quasi (even if "")
-  const tailRaw = value.slice(lastIndex);
-  quasis.push(makeTemplateElement(tailRaw));
-
-  // Validate shape
-  if (quasis.length !== expressions.length + 1) {
-    throw new Error(
-      `TemplateLiteral malformed: quasis.length=${quasis.length}, expressions.length=${expressions.length}`,
-    );
-  }
-
-  // Fix tail flag
-  for (let i = 0; i < quasis.length; i++) {
-    quasis[i].tail = i === quasis.length - 1;
-  }
+/**
+ * Returns the expression itself if there is nothing else, otherwise a TemplateLiteral
+ */
+function composeExpressionOrTemplateLiteral({ texts, expressions }: Parts): Expression {
+  if (expressions.length === 1 && texts.every((text) => text === "")) return expressions[0];
 
   return {
     type: "TemplateLiteral",
-    quasis,
+    quasis: texts.map((text, i) => makeTemplateElement(text, i === texts.length - 1)),
     expressions,
+  };
+}
+
+/**
+ * Interpolates the content of a code, for example "pnpm add {{name}}@{{props.version}}".
+ * Returns undefined if there is nothing to interpolate; otherwise,
+ * an ArrayExpression of the texts and the expressions, or a single expression for JSX.
+ */
+export function composeCodeFence(
+  value: string,
+  regex: RegExp,
+  jsx: boolean,
+  skipExpression: SkipExpression | undefined,
+): Expression | undefined {
+  const parts = split(value, regex, (match) => parseExpression(match[1]), skipExpression);
+
+  if (!parts) return;
+
+  if (jsx) return composeExpressionOrTemplateLiteral(parts);
+
+  return {
+    type: "ArrayExpression",
+    elements: parts.texts.flatMap((text, i) => [
+      ...(text ? [{ type: "Literal" as const, value: text }] : []),
+      ...parts.expressions.slice(i, i + 1),
+    ]),
   };
 }
 
@@ -229,38 +170,24 @@ export function composeTemplateLiteralForCodeFence(
  *
  * In a URL, only the braced parts are decoded; the rest is kept as it is.
  */
-export function composeInterpolation(value: string, isURL: boolean): Expression | undefined {
-  const quasis: TemplateElement[] = [];
-  const expressions: Expression[] = [];
+export function composeInterpolation(
+  value: string,
+  isURL: boolean,
+  skipExpression: SkipExpression | undefined,
+): Expression | undefined {
+  const parts = split(
+    value,
+    isURL ? regex_braced_url : regex_braced,
+    (match) => {
+      const source = match[1] ?? match[2];
+      const decoded = match[0].startsWith("%") ? safeDecodeURI(source) : source;
 
-  let lastIndex = 0;
+      return decoded === undefined ? undefined : parseExpression(decoded);
+    },
+    skipExpression,
+  );
 
-  for (const match of value.matchAll(isURL ? regex_braced_url : regex_braced)) {
-    const whole = match[0];
-    const source = match[1] ?? match[2];
-
-    const decoded = whole.startsWith("%") ? safeDecodeURI(source) : source;
-    const expression = decoded === undefined ? undefined : parseExpression(decoded);
-
-    // not an expression, keep it in the static text
-    if (!expression) continue;
-
-    // the entire value is just a single expression like "{props.x}"
-    if (whole === value) return expression;
-
-    // Always push the in-between or leading text (even if empty)
-    quasis.push(makeTemplateElement(value.slice(lastIndex, match.index)));
-    expressions.push(expression);
-
-    lastIndex = match.index + whole.length;
-  }
-
-  if (!expressions.length) return;
-
-  // Always push final quasi (even if "")
-  quasis.push({ ...makeTemplateElement(value.slice(lastIndex)), tail: true });
-
-  return { type: "TemplateLiteral", quasis, expressions };
+  return parts && composeExpressionOrTemplateLiteral(parts);
 }
 
 function safeDecodeURI(value: string): string | undefined {
@@ -271,12 +198,12 @@ function safeDecodeURI(value: string): string | undefined {
   }
 }
 
-function makeTemplateElement(text: string): TemplateElement {
+function makeTemplateElement(text: string, tail: boolean): TemplateElement {
   return {
     type: "TemplateElement",
     // escape what has a meaning in a template literal: backslash, backtick and "${"
     value: { raw: text.replace(/\\|`|\$(?=\{)/g, "\\$&"), cooked: text },
-    tail: false,
+    tail,
   };
 }
 
