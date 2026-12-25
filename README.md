@@ -165,6 +165,26 @@ This format is recognized and handled by **`recma-mdx-interpolate`** plugin.
 
 This is a weird workaround, but nothing to do else due to internal MDX parsing, and the double-curly-braces-and-colon-based workaround is the only known reliable method after extensive testing. The workaround is for MDX, not for markdown in which curly braces are not removed.
 
+### Supported expressions in links and images
+
+Any JavaScript expression without curly braces inside is supported in the **href**, **src**, **title** and **alt** parts, and in the **text** part of a link in "md" format:
+
+```md
+[text](/{props.path} "{props.title}")
+[text](/users/{props.list[0]} "{props.name.toUpperCase()}")
+[text](/x "{props.title ?? 'no title'}")
+[text](/x "{props.isNew ? 'new' : 'old'}")
+[text](/x "{props.version-name}")
+```
+
++ A dashed key is read as a key, not as a subtraction: `{props.version-name}` is `props["version-name"]`. Put spaces around the minus sign for a subtraction: `{props.a - props.b}`.
+
++ What is not an expression is kept as it is, for example `{two words}`, `{a, b}` and `{ }`. So is a name whose first part has a dash, for example `{my-name}` and `{node-name.version}`.
+
++ A percent sign is safe everywhere, for example `[100% done](https://example.com "50% off")`. Only the parts in curly braces are decoded in a URL, and the rest of the URL is kept as you write it.
+
+The code fences are stricter, see below.
+
 ### Considerations for Markdown Code Fence Syntax
 
 **`recma-mdx-interpolation`** supports interpolation in code fence children (the content of code blocks). By default, code fence interpolation uses double curly braces **`{{ }}`**:

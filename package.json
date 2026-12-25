@@ -95,6 +95,7 @@
   "dependencies": {
     "@types/estree": "^1.0.11",
     "@types/estree-jsx": "^1.0.5",
+    "acorn": "^8.0.0",
     "estree-util-visit": "^2.0.0"
   },
   "peerDependencies": {

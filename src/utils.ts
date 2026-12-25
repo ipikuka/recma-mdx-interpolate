@@ -6,12 +6,20 @@ import type {
   TemplateLiteral,
   Expression,
   ArrayExpression,
+  ArrowFunctionExpression,
 } from "estree";
+import { parseExpressionAt } from "acorn";
+import { visit } from "estree-util-visit";
 
-const regexc = /\{([^{}]+)\}/g; // with capture group, matches {expression}
+// matches {{expression}} or {expression}
+const regex_braced = /\{\{([^{}]+)\}\}|\{([^{}]+)\}/g;
+
+// the same for the URLs, in which the curly braces are encoded as %7B and %7D (they may be literal as well in raw html)
+const regex_braced_url =
+  /(?:%7B|\{){2}((?:(?!%7B|%7D)[^{}])+)(?:%7D|\}){2}|(?:%7B|\{)((?:(?!%7B|%7D)[^{}])+)(?:%7D|\})/gi;
+
 const regexc_codefence = /\{!%&([^{}]+)&%!}/g; // with capture group, matches {!%&expression&%!}
 
-const regex_if_entire = /^\{[^{}]+\}$/; // matches if the entire string is exactly one expression like {expression}
 const regex_codefence_if_entire = /^\{!%&[^{}]+&%!}$/; // matches if the entire string is exactly one expression like {!%&expression&%!}
 
 // a utility for type predicate (estree node type guards)
@@ -25,19 +33,58 @@ export const isArrayExpression = (node: unknown): node is ArrayExpression =>
 export const isStringLiteral = (node: unknown): node is Literal & { value: string } =>
   isNodeType<Literal & { value: string }>(node, "Literal") && typeof node.value === "string";
 
-function replaceDoubleBraces(input: string): string {
-  return input.replace(/\{\{([^{}]*)\}\}/g, "{$1}");
-}
-function removePrefixBeforeColon(input: string): string {
-  return input.replace(/\{([^{}:]*:)?([^{}]+)\}/g, "{$2}");
-}
+// matches the prefix in {prefix:expression}, but not the colon in a ternary, a string, a call or a bracket
+const regex_prefix = /^[^:?'"`([]*:/;
 
-export function normalizeBracedExpressions(input: string): string {
-  // First replace double braces with single braces
-  const afterDoubleBraces = replaceDoubleBraces(input);
+// matches {my-name} and {my-name.version}, which are most likely not a subtraction; but not {count-1}
+const regex_dashed_name =
+  /^[\p{ID_Start}$_][\p{ID_Continue}$]*(?:-[\p{ID_Start}$_][\p{ID_Continue}$]*)+(?:\.[\p{ID_Continue}$-]+)*$/u;
 
-  // Then remove prefixes before the colon
-  return removePrefixBeforeColon(afterDoubleBraces);
+// matches a string or a regular expression (to skip), or a dashed key like ".my-name"
+const regex_dashed_key =
+  /(["'`])(?:\\.|(?!\1)[^\\])*\1|(?<=[(,=:]\s*)\/(?:\\.|[^/\\])+\/|(?<=[\p{ID_Continue}$)\]])(?<!(?<![\p{ID_Continue}$])\d+)(\?)?\.([\p{ID_Continue}$]+-[\p{ID_Continue}$-]*)/gu;
+
+/**
+ * Parses the source in the curly braces as a JavaScript expression.
+ * Returns undefined if it is not an expression, so the caller can keep the text as it is.
+ */
+function parseExpression(input: string): Expression | undefined {
+  const source = input.replace(regex_prefix, "").trim();
+
+  if (regex_dashed_name.test(source)) return;
+
+  // props.my-name --> props["my-name"]
+  const code = source.replace(
+    regex_dashed_key,
+    (match: string, _quote: string, optional: string | undefined, key: string | undefined) =>
+      key ? `${optional ? "?." : ""}["${key}"]` : match,
+  );
+
+  let expression: Expression;
+
+  try {
+    // "code" has no curly brace, so it can not get out of the template literal; that ensures it is parsed entirely.
+    // The function is not async, so "await" is not accepted; the line break is for a trailing line comment.
+    const arrow = parseExpressionAt(`() => \`\${${code}\n}\``, 0, {
+      ecmaVersion: "latest",
+      sourceType: "module",
+    }) as unknown as ArrowFunctionExpression;
+
+    expression = (arrow.body as TemplateLiteral).expressions[0];
+  } catch {
+    return;
+  }
+
+  // {a, b} is most likely a text
+  if (expression.type === "SequenceExpression") return;
+
+  // the positions belong to the piece of code above, not to the document
+  visit(expression, (node) => {
+    Reflect.deleteProperty(node, "start");
+    Reflect.deleteProperty(node, "end");
+  });
+
+  return expression;
 }
 
 /**
@@ -175,65 +222,60 @@ export function composeTemplateLiteralForCodeFence(
 }
 
 /**
- * Parses a string with {brackets} and returns if,
- * MemberExpression or Identifier if the entire value is just a single expression
- * TemplateLiteral if it contains static text mixed with expressions.
+ * Parses a string with {brackets} and returns,
+ * the expression itself if the entire value is just a single expression;
+ * TemplateLiteral if it contains static text mixed with expressions;
+ * undefined if there is nothing to interpolate.
+ *
+ * In a URL, only the braced parts are decoded; the rest is kept as it is.
  */
-export function composeTemplateLiteral(
-  value: string,
-): TemplateLiteral | MemberExpression | Identifier {
+export function composeInterpolation(value: string, isURL: boolean): Expression | undefined {
   const quasis: TemplateElement[] = [];
   const expressions: Expression[] = [];
 
   let lastIndex = 0;
-  let match: RegExpExecArray | null;
 
-  // If the entire value is just a single expression like "{props.x}"
-  if (regex_if_entire.test(value)) {
-    return composeMemberExpressionOrIdentifier(value.slice(1, -1));
-  }
+  for (const match of value.matchAll(isURL ? regex_braced_url : regex_braced)) {
+    const whole = match[0];
+    const source = match[1] ?? match[2];
 
-  while ((match = regexc.exec(value)) !== null) {
-    const [whole, expr] = match;
-    const index = match.index;
+    const decoded = whole.startsWith("%") ? safeDecodeURI(source) : source;
+    const expression = decoded === undefined ? undefined : parseExpression(decoded);
+
+    // not an expression, keep it in the static text
+    if (!expression) continue;
+
+    // the entire value is just a single expression like "{props.x}"
+    if (whole === value) return expression;
 
     // Always push the in-between or leading text (even if empty)
-    const raw = value.slice(lastIndex, index);
-    quasis.push(makeTemplateElement(raw));
+    quasis.push(makeTemplateElement(value.slice(lastIndex, match.index)));
+    expressions.push(expression);
 
-    // Push the expression as MemberExpression or Identifier
-    expressions.push(composeMemberExpressionOrIdentifier(expr.trim()));
-
-    lastIndex = index + whole.length;
+    lastIndex = match.index + whole.length;
   }
+
+  if (!expressions.length) return;
 
   // Always push final quasi (even if "")
-  const tailRaw = value.slice(lastIndex);
-  quasis.push(makeTemplateElement(tailRaw));
+  quasis.push({ ...makeTemplateElement(value.slice(lastIndex)), tail: true });
 
-  // Validate shape
-  if (quasis.length !== expressions.length + 1) {
-    throw new Error(
-      `TemplateLiteral malformed: quasis.length=${quasis.length}, expressions.length=${expressions.length}`,
-    );
-  }
-
-  // Fix tail flag
-  for (let i = 0; i < quasis.length; i++) {
-    quasis[i].tail = i === quasis.length - 1;
-  }
-
-  return {
-    type: "TemplateLiteral",
-    quasis,
-    expressions,
-  };
+  return { type: "TemplateLiteral", quasis, expressions };
 }
 
-function makeTemplateElement(raw: string): TemplateElement {
+function safeDecodeURI(value: string): string | undefined {
+  try {
+    return decodeURI(value);
+  } catch {
+    return;
+  }
+}
+
+function makeTemplateElement(text: string): TemplateElement {
   return {
     type: "TemplateElement",
-    value: { raw, cooked: raw },
+    // escape what has a meaning in a template literal: backslash, backtick and "${"
+    value: { raw: text.replace(/\\|`|\$(?=\{)/g, "\\$&"), cooked: text },
     tail: false,
   };
 }

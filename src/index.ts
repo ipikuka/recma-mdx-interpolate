@@ -1,5 +1,5 @@
 import type { Plugin } from "unified";
-import type { ObjectExpression, Program, Node } from "estree";
+import type { Expression, ObjectExpression, Program, Node } from "estree";
 import type { JSXOpeningElement } from "estree-jsx";
 import { CONTINUE, visit } from "estree-util-visit";
 
@@ -8,9 +8,8 @@ import {
   isArrayExpression,
   composeArrayExpressionForCodeFence,
   composeTemplateLiteralForCodeFence,
-  composeTemplateLiteral,
+  composeInterpolation,
   getInterpolationRegexForCodeFence,
-  normalizeBracedExpressions,
   filterNameAllowOrExclude,
 } from "./utils.js";
 
@@ -82,30 +81,21 @@ const plugin: Plugin<[InterpolateOptions?], Program> = (options) => {
 
   if (settings.disable) return;
 
-  const regex = /\{[^{}]+\}/;
+  const regexForCodeFence = getInterpolationRegexForCodeFence(
+    settings.interpolationSyntaxForCodeFence,
+    settings.strict,
+  );
 
-  const TAG_STRATEGIES = {
-    code: {
-      normalize: (val: string) => val,
-      regex: getInterpolationRegexForCodeFence(
-        settings.interpolationSyntaxForCodeFence,
-        settings.strict,
-      ),
-      composer: (val: string) => {
-        const regex = getInterpolationRegexForCodeFence(
-          settings.interpolationSyntaxForCodeFence,
-          settings.strict,
-        );
+  // disturb to {!%&expression&%!} to distinguish code fence language syntax
+  // "replace" always starts from the beginning, so it is safe to share the global regex
+  const markCodeFence = (value: string) => value.replace(regexForCodeFence, "{!%&$1&%!}");
 
-        // disturb to {!%&expression&%!} to distinguish code fence language syntax
-        return composeArrayExpressionForCodeFence(val.replace(regex, "{!%&$1&%!}"));
-      },
-    },
-    default: {
-      normalize: (val: string) => normalizeBracedExpressions(decodeURI(val)),
-      regex,
-      composer: composeTemplateLiteral,
-    },
+  const isURL = (name: string) => name === "href" || name === "src";
+
+  // return undefined if there is nothing to interpolate
+  const interpolateCode = (value: string): Expression | undefined => {
+    const marked = markCodeFence(value);
+    return marked === value ? undefined : composeArrayExpressionForCodeFence(marked);
   };
 
   return (tree: Program) => {
@@ -122,12 +112,12 @@ const plugin: Plugin<[InterpolateOptions?], Program> = (options) => {
         return;
       }
 
-      // A CallExpression has two arguments
+      // A CallExpression for an element has two arguments, but the user's own calls may have none
       // We are looking for firstArgument is Literal or MemberExpression
       //                    secondArgument is ObjectExpression
 
-      const firstArgument = node.arguments[0];
-      const secondArgument = node.arguments[1];
+      const firstArgument = node.arguments.at(0);
+      const secondArgument = node.arguments.at(1);
 
       let objectExpression: ObjectExpression | undefined;
       let currentTag: TargetTag | undefined;
@@ -150,12 +140,12 @@ const plugin: Plugin<[InterpolateOptions?], Program> = (options) => {
       // }
 
       if (
-        firstArgument.type === "MemberExpression" &&
+        firstArgument?.type === "MemberExpression" &&
         firstArgument.object.type === "Identifier" &&
         firstArgument.object.name === "_components" &&
         firstArgument.property.type === "Identifier" &&
         targetTags.includes(firstArgument.property.name.toLowerCase()) &&
-        secondArgument.type === "ObjectExpression"
+        secondArgument?.type === "ObjectExpression"
       ) {
         objectExpression = secondArgument;
         currentTag = firstArgument.property.name as TargetTag;
@@ -175,19 +165,18 @@ const plugin: Plugin<[InterpolateOptions?], Program> = (options) => {
           });
 
         properties.forEach((property) => {
-          const strategy =
-            TAG_STRATEGIES[currentTag as keyof typeof TAG_STRATEGIES] || TAG_STRATEGIES.default;
+          /* istanbul ignore next */
+          const name = property.key.type === "Identifier" ? property.key.name : "";
 
           const processNode = (node: Node) => {
             if (!isStringLiteral(node)) return;
 
-            // normalize to {expression} for img, a, video, audio, source tags
-            const normalizedValue = strategy.normalize(node.value);
+            const newNode =
+              currentTag === "code"
+                ? interpolateCode(node.value)
+                : composeInterpolation(node.value, isURL(name));
 
-            if (strategy.regex.test(normalizedValue)) {
-              const newNode = strategy.composer(normalizedValue);
-              Object.assign(node, newNode);
-            }
+            if (newNode) Object.assign(node, newNode);
           };
 
           if (isStringLiteral(property.value)) {
@@ -254,15 +243,13 @@ const plugin: Plugin<[InterpolateOptions?], Program> = (options) => {
         jsxAttributes.forEach((jsxAttribute) => {
           /* istanbul ignore if */
           if (isStringLiteral(jsxAttribute.value)) {
-            const propertyValue = normalizeBracedExpressions(
-              decodeURI(jsxAttribute.value.value),
+            const expression = composeInterpolation(
+              jsxAttribute.value.value,
+              isURL(String(jsxAttribute.name.name)),
             );
 
-            if (regex.test(propertyValue)) {
-              jsxAttribute.value = {
-                type: "JSXExpressionContainer",
-                expression: composeTemplateLiteral(propertyValue),
-              };
+            if (expression) {
+              jsxAttribute.value = { type: "JSXExpressionContainer", expression };
             }
           }
         });
@@ -276,13 +263,9 @@ const plugin: Plugin<[InterpolateOptions?], Program> = (options) => {
                 node_.expression.type === "Literal" &&
                 typeof node_.expression.value === "string"
               ) {
-                const propertyValue = normalizeBracedExpressions(
-                  decodeURI(node_.expression.value),
-                );
+                const expression = composeInterpolation(node_.expression.value, false);
 
-                if (regex.test(propertyValue)) {
-                  node_.expression = composeTemplateLiteral(propertyValue);
-                }
+                if (expression) node_.expression = expression;
               }
             });
           }
@@ -297,16 +280,10 @@ const plugin: Plugin<[InterpolateOptions?], Program> = (options) => {
               ) {
                 const expressionValue = node_.expression.value;
 
-                const regex = getInterpolationRegexForCodeFence(
-                  settings.interpolationSyntaxForCodeFence,
-                  settings.strict,
-                );
+                const marked = markCodeFence(expressionValue);
 
-                if (regex.test(expressionValue)) {
-                  // disturb to {!%&expression&%!} to distinguish code fence language syntax
-                  node_.expression = composeTemplateLiteralForCodeFence(
-                    expressionValue.replace(regex, "{!%&$1&%!}"),
-                  );
+                if (marked !== expressionValue) {
+                  node_.expression = composeTemplateLiteralForCodeFence(marked);
                 }
               }
             });
