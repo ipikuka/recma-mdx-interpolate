@@ -40,7 +40,7 @@ Say we have the following file, `example.mdx`,
 ```mdx
 [{props.email}](mailto:{props.email} "{props.title}")
 
-![{{alt}}]({src} "{title}")
+![{alt}]({src} "{title}")
 ```
 
 And our module, `example.js`, looks as follows:
@@ -48,6 +48,7 @@ And our module, `example.js`, looks as follows:
 ```javascript
 import { read } from "to-vfile";
 import { compile } from "@mdx-js/mdx";
+import remarkMdxTolerant from "remark-mdx-tolerant";
 import recmaMdxInterpolate from "recma-mdx-interpolate";
 
 main();
@@ -56,6 +57,8 @@ async function main() {
   const source = await read("example.mdx");
 
   const compiledSource = await compile(source, {
+    // keeps the curly braces in the alt of an image in MDX
+    remarkPlugins: [[remarkMdxTolerant, { keepBracesInImageAlt: true }]],
     recmaPlugins: [recmaMdxInterpolate],
   });
 
@@ -132,38 +135,40 @@ Syntax: `![alt part](src part "title part")`
 
 **Alt part** of a markdown image behaves differently in MDX compared to standard markdown:
 - In **markdown**, the alt text is treated as plain text, and curly braces `{}` are preserved; so **`recma-mdx-interpolate`** handles the interpolation.
-- In **MDX**, however, curly braces are **automatically stripped** from the alt text. This means standard interpolation like `![{alt}](image.png)` doesn't work — there's no way to detect the interpolation syntax after MDX parsing. Since curly braces are stripped, we need to find a workaround for MDX.
+- In **MDX**, however, curly braces are **automatically stripped** from the alt text, so there is no interpolation syntax left to detect. Use the option **`keepBracesInImageAlt`** of **[`remark-mdx-tolerant`](https://github.com/ipikuka/remark-mdx-tolerant)** (version 1.2.0+) to keep them.
 
-#### Workaround for Interpolation in `alt` part of markdown image in MDX
+#### Interpolation in `alt` part of markdown image in MDX
 
-To enable interpolation in the `alt` part of an image in MDX, use the following workaround:
+```javascript
+import remarkMdxTolerant from "remark-mdx-tolerant";
+import recmaMdxInterpolate from "recma-mdx-interpolate";
 
-- Use **double curly braces**:
+await compile(source, {
+  remarkPlugins: [[remarkMdxTolerant, { keepBracesInImageAlt: true }]],
+  recmaPlugins: [recmaMdxInterpolate],
+});
+```
+
+Then, the syntax is the same in markdown and MDX:
+
+```md
+![{alt}](image.png)
+![{props.image.alt}](image.png)
+![logo of {props.name}](image.png)
+```
+
+##### Without `remark-mdx-tolerant`
+
+There is a workaround with **double curly braces**, since MDX strips only the outer ones:
+
 ```md
 ![{{alt}}](image.png)
+![{{_:props.image.alt}}](image.png)
 ```
-This works if `alt` is a simple identifier (e.g., a variable name like `my_alt` or `altText`). 
 
-For `object paths` (e.g., `image.alt`, `props.image.alt`), double curly braces alone cause the internal MDX parser (`acorn`) to throw an `Unexpected token` error. To work around this:
-- Use **prefix before object path with any alphanumeric identifier (or underscore), followed by a colon `:`**
-```md
-![{{x:image.alt}}](image.png)
-![{{_:image.alt}}](image.png)
-![{{alt:props.image.alt}}](image.png)
-```
-This format is recognized and handled by **`recma-mdx-interpolate`** plugin.
+An object path needs a **prefix with a colon**, like `_:` or `alt:`. Otherwise, the MDX parser (`acorn`) throws an error, because `{props.image.alt}` in the outer curly braces is not a valid JavaScript object.
 
-> **Note:** The colon **`:`** is essential — other separators (like `@`, `-`, or `%`) do not work.
-
-**As a summary,**
-- In **markdown**:
-  Use standard interpolation like `![{a}](...)` or `![{a.b.c}](...)` 
-- In **MDX**:
-  Use double curly braces: 
-  - `![{{a}}](...)` for simple variables
-  - `![{{any:a.b.c}}](...)` for object paths (required workaround)
-
-This is a weird workaround, but nothing to do else due to internal MDX parsing, and the double-curly-braces-and-colon-based workaround is the only known reliable method after extensive testing. The workaround is for MDX, not for markdown in which curly braces are not removed.
+The workaround continues to work with `keepBracesInImageAlt` as well.
 
 ### Supported expressions in links and images
 
@@ -210,7 +215,7 @@ If you want to interpolate identifiers within **alt**, **src**, **href**, and **
 ```markdown
 [{props.email}](mailto:{props.email} "{props.title}")
 
-![{{alt}}]({src} "{title}")
+![{alt}]({src} "{title}")
 ```
 
 Here are some explanations I should emphasise:
@@ -218,7 +223,7 @@ Here are some explanations I should emphasise:
 
 + The **text** part of a **link** *(the children of an anchor)* is already interpolated in MDX, so **`recma-mdx-interpolate`** does not touch it `[{already.interpolated}](...)` if the format is "mdx".
 
-+ The curly braces in the **alt** of an **image** are removed during remark-mdx parsing in MDX (not in markdown format). So you need to use [aferomentioned workaround](#workaround-for-interpolation-in-alt-part-of-markdown-image-in-mdx) if the format is "mdx".
++ The curly braces in the **alt** of an **image** are removed during remark-mdx parsing in MDX (not in markdown format). So you need to use [`remark-mdx-tolerant` with the option `keepBracesInImageAlt`](#interpolation-in-alt-part-of-markdown-image-in-mdx) if the format is "mdx".
 
 + If you are using a plugin (like **[`rehype-image-toolkit`](https://github.com/ipikuka/rehype-image-toolkit)**) to convert image syntax to video/audio, then **`recma-mdx-interpolate`** also supports **src**/**title** of a `<video>`/`<audio>` elements; and **src** of a `<source>` element.
 
@@ -278,7 +283,7 @@ ${loader} {{ loader-version }}
 | **`<source>`**   | **`src`**                                      |**`src`**                                      |
 | **`<code>`**     | **`content (children)`**<sup>**</sup>          |**`content (children)`**<sup>**</sup>          |
 
-*Note `*`: works with a workaround only.*
+*Note `*`: works with the option `keepBracesInImageAlt` of `remark-mdx-tolerant`, or with [a workaround](#without-remark-mdx-tolerant).*
 
 *Note `**`: works with a special syntax apart from single curly braces*
 
