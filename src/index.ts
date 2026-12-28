@@ -1,7 +1,14 @@
 import type { Plugin } from "unified";
-import type { Expression, ObjectExpression, Program, Node } from "estree";
+import type {
+  Expression,
+  ObjectExpression,
+  Program,
+  Property,
+  Node,
+  SimpleCallExpression,
+} from "estree";
 import type { JSXOpeningElement } from "estree-jsx";
-import { CONTINUE, visit } from "estree-util-visit";
+import { CONTINUE, SKIP, visit } from "estree-util-visit";
 
 import {
   isStringLiteral,
@@ -79,6 +86,57 @@ const DEFAULT_SETTINGS: InterpolateOptions = {
 
 const targetTags = Object.keys(MapOfTargetTagAttributes);
 
+const isElementCall = (node: Node | null): node is SimpleCallExpression =>
+  node?.type === "CallExpression" &&
+  node.callee.type === "Identifier" &&
+  ["_jsx", "_jsxs", "_jsxDEV"].includes(node.callee.name);
+
+/**
+ * Returns the tag if the first argument of the call is like "_components.a", and the tag is a target
+ */
+function getTargetTag(node: SimpleCallExpression): TargetTag | undefined {
+  const tag = node.arguments.at(0);
+
+  if (
+    tag?.type === "MemberExpression" &&
+    tag.object.type === "Identifier" &&
+    tag.object.name === "_components" &&
+    tag.property.type === "Identifier" &&
+    targetTags.includes(tag.property.name.toLowerCase())
+  ) {
+    return tag.property.name as TargetTag;
+  }
+
+  return undefined;
+}
+
+/**
+ * Checks if the node is like "<_components.code>"
+ */
+const isCodeElement = (node: Node): boolean =>
+  node.type === "JSXElement" &&
+  node.openingElement.name.type === "JSXMemberExpression" &&
+  node.openingElement.name.object.type === "JSXIdentifier" &&
+  node.openingElement.name.object.name === "_components" &&
+  node.openingElement.name.property.name === "code";
+
+/**
+ * Returns the property "children" in the second argument of the call, there is none or one
+ */
+function getChildren(node: SimpleCallExpression): Property[] {
+  const props = node.arguments.at(1);
+
+  /* istanbul ignore next */
+  if (props?.type !== "ObjectExpression") return [];
+
+  return props.properties.filter(
+    (property): property is Property =>
+      property.type === "Property" &&
+      property.key.type === "Identifier" &&
+      property.key.name === "children",
+  );
+}
+
 /**
  * It is a recma plugin which transforms the esAST / esTree.
  *
@@ -120,7 +178,6 @@ const plugin: Plugin<[InterpolateOptions?], Program> = (options) => {
       // We are looking for firstArgument is Literal or MemberExpression
       //                    secondArgument is ObjectExpression
 
-      const firstArgument = node.arguments.at(0);
       const secondArgument = node.arguments.at(1);
 
       let objectExpression: ObjectExpression | undefined;
@@ -143,16 +200,11 @@ const plugin: Plugin<[InterpolateOptions?], Program> = (options) => {
       //   currentTag = firstArgument.value as TargetTag;
       // }
 
-      if (
-        firstArgument?.type === "MemberExpression" &&
-        firstArgument.object.type === "Identifier" &&
-        firstArgument.object.name === "_components" &&
-        firstArgument.property.type === "Identifier" &&
-        targetTags.includes(firstArgument.property.name.toLowerCase()) &&
-        secondArgument?.type === "ObjectExpression"
-      ) {
+      const targetTag = getTargetTag(node as SimpleCallExpression);
+
+      if (targetTag && secondArgument?.type === "ObjectExpression") {
         objectExpression = secondArgument;
-        currentTag = firstArgument.property.name as TargetTag;
+        currentTag = targetTag;
       }
 
       if (objectExpression && currentTag) {
@@ -172,7 +224,7 @@ const plugin: Plugin<[InterpolateOptions?], Program> = (options) => {
           /* istanbul ignore next */
           const name = property.key.type === "Identifier" ? property.key.name : "";
 
-          const processNode = (node: Node) => {
+          const processNode = (node: Node | null) => {
             if (!isStringLiteral(node)) return;
 
             const newNode =
@@ -183,10 +235,25 @@ const plugin: Plugin<[InterpolateOptions?], Program> = (options) => {
             if (newNode) Object.assign(node, newNode);
           };
 
-          if (isStringLiteral(property.value)) {
+          // the content may be an only child or an array, and may be in other elements, like <strong> in a link
+          // or <span> of a highlighter in a code; the expressions of the user are not touched
+          const processChildren = (node: Node | null) => {
+            if (isArrayExpression(node)) {
+              node.elements.forEach(processChildren);
+            } else if (isElementCall(node)) {
+              // the targets in the content, like <img> or <code> in a link, are processed on their own
+              if (getTargetTag(node)) return;
+
+              getChildren(node).forEach((property_) => processChildren(property_.value));
+            } else {
+              processNode(node);
+            }
+          };
+
+          if (name === "children") {
+            processChildren(property.value);
+          } else {
             processNode(property.value);
-          } else if (isArrayExpression(property.value)) {
-            visit(property.value, processNode);
           }
         });
       }
@@ -263,6 +330,9 @@ const plugin: Plugin<[InterpolateOptions?], Program> = (options) => {
           // visit the children of anchors and figure captions
           if (currentTag === "a" || currentTag === "figcaption") {
             visit(node, (node_) => {
+              // the code in the content is processed on its own
+              if (isCodeElement(node_)) return SKIP;
+
               if (
                 node_.type === "JSXExpressionContainer" &&
                 node_.expression.type === "Literal" &&
@@ -276,6 +346,8 @@ const plugin: Plugin<[InterpolateOptions?], Program> = (options) => {
 
                 if (expression) node_.expression = expression;
               }
+
+              return CONTINUE;
             });
           }
 
